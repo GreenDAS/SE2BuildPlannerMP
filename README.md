@@ -17,7 +17,8 @@ Steam library.
 You only need the plugin zip below. The source code is separate: get it from the green **Code**
 button if you want it (see [Build it yourself](#build-it-yourself)).
 
-1. Download **[SE2BuildPlannerMP.zip](https://github.com/GreenDAS/SE2BuildPlannerMP/raw/main/Download/SE2BuildPlannerMP.zip)**. It holds only the plugin, no source code.
+1. Download **[SE2BuildPlannerMP.zip](https://github.com/GreenDAS/SE2BuildPlannerMP/releases/latest/download/SE2BuildPlannerMP.zip)**. It holds only the plugin, no source code.
+   (It's also on this repo's [Releases](https://github.com/GreenDAS/SE2BuildPlannerMP/releases) page, on the right.)
 2. Unzip it anywhere. Keep `SE2BuildPlannerMP.dll` and `0Harmony.dll` together in the same folder;
    the plugin needs Harmony next to it.
 3. In your Steam library, right-click the Space Engineers 2 playtest, choose **Properties**, and in
@@ -105,7 +106,7 @@ You only need this if you want to change the code: the plugin zip above already 
 Handy scripts in the repo:
 
 - `run-game.ps1` builds, deploys a copy to `bin\Deploy` and launches the game.
-- `update-download.ps1` rebuilds Release and refreshes the plugin zip in `Download\`.
+- `publish-release.ps1 -Version <x.y.z>` builds the plugin zip and publishes it as a GitHub release.
 - `package.ps1` makes a shareable zip in `dist\`.
 
 ## Unofficial plugin and credits
