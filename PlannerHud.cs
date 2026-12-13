@@ -21,6 +21,7 @@ internal static class PlannerHud
     private static TextBlock? _note;        // the yellow notification under the list
     private static DispatcherTimer? _timer; // UI-thread timer that calls Refresh()
     private static HudSnapshot? _shown;     // the snapshot currently drawn (skip redraws when unchanged)
+    private static string _lastState = "";  // last logged visibility state (logged once per change)
     private static int _started;            // 1 once building has started (Interlocked guard)
 
     /// <summary>Visible only while in a world (set from the engine thread).</summary>
@@ -129,7 +130,27 @@ internal static class PlannerHud
             bool visible = InWorld && WorldLive && !GameMenuOpen && !Hidden && (snap.Lines.Count > 0 || snap.Notification != null || pause.Length > 0);
             if (_panel == null || _list == null || _note == null)
                 return;
+            // Log each change of visibility with the reason, so "the panel vanished" can be traced.
+            string state = visible ? "shown"
+                : !InWorld || !WorldLive ? "hidden: not in a running world"
+                : GameMenuOpen ? "hidden: Esc menu"
+                : Hidden ? "hidden: HUD key"
+                : "hidden: queue empty";
+            if (state != _lastState)
+            {
+                Log.Write($"HUD {state} ({snap.Lines.Count} line(s)).");
+                _lastState = state;
+            }
+            bool reshow = visible && !_panel.IsVisible;
             _panel.IsVisible = visible;
+            if (reshow)
+            {
+                // Coming back from hidden: always redraw and ask the overlay to lay it out again,
+                // in case Avalonia skipped the layout while the panel was hidden.
+                _shown = null;
+                _panel.InvalidateMeasure();
+                (_panel.Parent as Control)?.InvalidateMeasure();
+            }
             if (!visible || (ReferenceEquals(snap, _shown) && pause == _shownPause))
                 return;
             _shown = snap;

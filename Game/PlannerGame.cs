@@ -1145,6 +1145,7 @@ internal static class PlannerGame
         PlannerHud.InWorld = false;
         PlannerHud.GameMenuOpen = false;
         PlannerHud.PauseReason = "";
+        PlannerHud.Hidden = false;   // a panel hidden with the HUD key comes back in the next world
         PauseReason = "";
         _readyAnnounced = false;
         _loggedIdentityMatch = false;

@@ -176,18 +176,25 @@ internal static class PlannerInput
                 _swallowWithdraw = true;
             }
             // The numpad keys only change the plugin's own queue and HUD, so they run right here.
+            // Each press is logged: a test on 2026-12-13 had the panel vanish after a clear and
+            // these keys left no trace, so the log couldn't tell which key was pressed.
             if (clearPressed && Planner.Count > 0)
             {
+                Log.Write($"Clear pressed: {Planner.Count} block(s) removed.");
                 Planner.Clear();
                 Planner.Notify("Build planner cleared");
             }
             if (removeLastPressed)
             {
                 string? removed = Planner.RemoveLast();
+                Log.Write($"Remove-last pressed: {removed ?? "queue was empty"}.");
                 Planner.Notify(removed != null ? $"Removed {removed} from the queue" : "Build planner queue is empty");
             }
             if (hudPressed)
+            {
                 PlannerHud.Hidden = !PlannerHud.Hidden;
+                Log.Write($"HUD key pressed: panel {(PlannerHud.Hidden ? "hidden (press it again to show it)" : "shown")}.");
+            }
         }
 
         // Publish which game actions to block this frame (read by ShouldDispatch). A new set is
