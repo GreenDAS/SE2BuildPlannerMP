@@ -31,7 +31,7 @@ internal static class Hooks
         {
             // After every simulation tick of every scene: where all the game-side work happens.
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(SceneTickPostfix));
-            // Required: a block's private list of components already welded in ("prepaid"),
+            // Required: a block's private pool of components handed over by a welder but not yet welded in ("prepaid"),
             // used to work out what a partly built block still needs.
             PlannerGame.PrepaidItemsField = f.NeedField(typeof(CubeBlockComponent), "_prepaidItems");
             // Optional: degrade instead of switching the feature off.

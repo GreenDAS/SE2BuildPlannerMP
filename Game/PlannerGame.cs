@@ -35,9 +35,11 @@ using SE2Core;
 namespace SE2BuildPlannerMP.Game;
 
 /// <summary>What the player aims at, as last seen by the server tick. Immutable.</summary>
-internal sealed record AimState(bool CanQueue, bool CanUnqueue, bool AtPort, string Label, string Why = "")
+internal sealed record AimState(bool CanQueue, bool CanUnqueue, bool AtPort, string Label, string Why = "", string Detail = "")
 {
     // Why: why the queue key would do nothing right now (empty when it would queue).
+    // Detail: extra numbers for the log only (build progress, what is still needed, what the
+    // block already holds), so a disputed "already holds all its components" can be checked.
     public static readonly AimState None = new(false, false, false, "", "not aiming at a block");
 }
 
@@ -310,10 +312,12 @@ internal static class PlannerGame
             : "";
         // CanQueue: an unfinished block that still needs items. CanUnqueue: any block (to remove
         // its type from the queue). AtPort: somewhere we can withdraw from.
+        // Only worth the extra work when the answer is "nothing missing" (Dan disputed it, 2026-12-13).
+        string detail = target.Block != null && target.Missing.Count == 0 ? DescribeBlockItems(target.Block) : "";
         Aim = new AimState(
             target.QueueKind != null && target.Missing.Count > 0 && toolOk,
             target.QueueKind != null && toolOk,
-            target.Port != null, target.Label, why);
+            target.Port != null, target.Label, why, detail);
 
         // Carry out every waiting key press.
         while (Requests.TryDequeue(out var request))
@@ -445,6 +449,7 @@ internal static class PlannerGame
         public string BlockName = "";
         public List<(ItemDefinition Def, int Amount)> Missing = new();   // items the block still needs
         public Entity? Port;               // block whose inventories / network we pull from
+        public CubeBlockComponent? Block;  // the real (unfinished) block aimed at, for log details
     }
 
     /// <summary>
@@ -472,6 +477,7 @@ internal static class PlannerGame
                 t.BlockKey = block.Definition.Guid.ToString();
                 t.BlockName = t.Label;
                 t.Missing = MissingForBlock(block);
+                t.Block = block;
             }
             if (clientAtPort || (PlannerConfig.Current.AnyInventoryBlockIsPort && HasConveyorInventory(aimed)))
                 t.Port = aimed;
@@ -527,6 +533,36 @@ internal static class PlannerGame
         }
         merged.RemoveAll(m => m.Amount <= 0);
         return merged;
+    }
+
+    /// <summary>
+    /// For the log: the block's build progress, the items it needs to finish (before subtracting
+    /// its pool) and the items in its pool. The pool is filled by a welder: each weld moves every
+    /// component the welding player carries that the block still needs into it at once, so a
+    /// block can hold all its parts while still looking unwelded.
+    /// </summary>
+    private static string DescribeBlockItems(CubeBlockComponent block)
+    {
+        try
+        {
+            var need = new List<(ItemDefinition, int)>();
+            using (Buffer<ItemAmount> buffer = default)
+            {
+                BufferReference<ItemAmount> items = buffer;
+                block.Definition.GetItemsForProgress(items, block.EffectiveBuildProgress, 1f);
+                for (int i = 0; i < buffer.Count; i++)
+                    need.Add((buffer[i].Item, (int)Math.Ceiling((double)buffer[i].Amount)));
+            }
+            string needText = string.Join(", ", Merge(need).Select(n => $"{Name(n.Def)} x{n.Amount}"));
+            string poolText = PrepaidItemsField?.GetValue(block) is List<ItemAmount> prepaid && prepaid.Count > 0
+                ? string.Join(", ", prepaid.Select(p => $"{Name(p.Item)} x{(double)p.Amount:0.##}"))
+                : "empty";
+            return $"progress {block.BuildProgress:0.###} (effective {block.EffectiveBuildProgress:0.###}); to finish: {(needText.Length > 0 ? needText : "nothing")}; in block's pool: {poolText}";
+        }
+        catch (Exception ex)
+        {
+            return $"details failed: {ex.GetType().Name}";
+        }
     }
 
     /// <summary>Combines duplicate items into one line each and drops empty ones.</summary>
@@ -587,7 +623,11 @@ internal static class PlannerGame
             ItemDefs[id] = def;
             needs.Add(new ItemNeed(id, Name(def), amount));
         }
-        Planner.TryAdd(new PlannerEntry(target.BlockKey, target.BlockName, needs), out string msg);
+        bool added = Planner.TryAdd(new PlannerEntry(target.BlockKey, target.BlockName, needs), out string msg);
+        // A full queue looked like "the planner stopped working" in a test (2026-12-13): the queue
+        // carries over between sessions, so it filled up quietly. Say how to make room.
+        if (!added && Planner.Count >= PlannerConfig.Current.QueueLimit)
+            msg += $" - withdraw at a conveyor port, or press {PluginKeys.Label("clearQueue", PlannerInput.ClearDefault)} to clear it";
         Planner.Notify(msg);
         Log.Write($"Queue: {msg} [{string.Join(", ", needs.Select(n => $"{n.Name} x{n.Amount}"))}]");
         PublishCarried(character);

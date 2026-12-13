@@ -26,7 +26,7 @@ internal static class PlannerInput
     // The keyboard reports the generic CTRL/SHIFT keys (VK 17/16); "LeftControl" never reads as down.
     private const string ModifierDefault = "Keyboard::Control";
     private const string ProduceModifierDefault = "Keyboard::Shift";
-    private const string ClearDefault = "Keyboard::NumpadSubtract";
+    internal const string ClearDefault = "Keyboard::NumpadSubtract";
     private const string RemoveLastDefault = "Keyboard::Numpad0";
     private const string HudDefault = "Keyboard::NumpadAdd";
 
@@ -159,7 +159,7 @@ internal static class PlannerInput
                     // (other tools, empty space) don't flash messages. The log gets every case.
                     if (aim.Label.Length > 0 && !why.StartsWith("hold a welder", StringComparison.Ordinal))
                         Planner.Notify("Not queued: " + why);
-                    Log.Write($"Queue key: not queued - {why} (aim: '{aim.Label}').");
+                    Log.Write($"Queue key: not queued - {why} (aim: '{aim.Label}')" + (aim.Detail.Length > 0 ? $" [{aim.Detail}]." : "."));
                 }
             }
             // Withdraw key at a conveyor port with something queued: produce (Shift) or withdraw.
