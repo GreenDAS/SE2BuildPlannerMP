@@ -12,15 +12,17 @@ save you care about first.
 ## Download and install (no building needed)
 
 This copy is for the Space Engineers 2 **multiplayer playtest**, which is its own app in your
-Steam library. The ready-to-use plugin is in the [`Download`](Download) folder of this repo.
+Steam library.
 
-1. On this page, click the green **Code** button, then **Download ZIP**, and unzip it anywhere.
-   (Or open the `Download` folder here and download each file with its download button.)
-2. Open the `Download` folder. Keep `SE2BuildPlannerMP.dll` and `0Harmony.dll` together in the same folder;
+You only need the plugin zip below. The source code is separate: get it from the green **Code**
+button if you want it (see [Build it yourself](#build-it-yourself)).
+
+1. Download **[SE2BuildPlannerMP.zip](https://github.com/GreenDAS/SE2BuildPlannerMP/raw/main/Download/SE2BuildPlannerMP.zip)**. It holds only the plugin, no source code.
+2. Unzip it anywhere. Keep `SE2BuildPlannerMP.dll` and `0Harmony.dll` together in the same folder;
    the plugin needs Harmony next to it.
 3. In your Steam library, right-click the Space Engineers 2 playtest, choose **Properties**, and in
    **Launch Options** add the full path to the DLL:
-   `-plugins:"C:\full\path\to\Download\SE2BuildPlannerMP.dll"`
+   `-plugins:"C:\full\path\to\SE2BuildPlannerMP.dll"`
    To run several plugins at once, list every DLL inside one `-plugins:"..."`, separated by semicolons.
 4. Start the playtest from Steam.
 5. Load a world (use a COPY of a save while testing). Aim at an unfinished block or a projected (hologram) block with your hand welder and press Right Mouse. Then walk to a conveyor port or a cargo container on the same network and press Middle Mouse.
@@ -83,7 +85,7 @@ Uses [Harmony](https://github.com/pardeike/Harmony) (`0Harmony.dll`), MIT licenc
 
 ## Build it yourself
 
-You only need this if you want to change the code: the `Download` folder already has a built copy.
+You only need this if you want to change the code: the plugin zip above already has a built copy.
 
 1. Install the Space Engineers 2 multiplayer playtest from Steam. The build uses the game's DLLs
    from your own install; none are included in this repo.
@@ -98,12 +100,12 @@ You only need this if you want to change the code: the `Download` folder already
 
    Give the playtest's path: without it, the build finds the regular game instead, and a DLL
    built against the regular game may not load in the playtest. `SE2BuildPlannerMP.dll` and
-   `0Harmony.dll` appear in `bin\Release\`. Use them like the files in `Download`.
+   `0Harmony.dll` appear in `bin\Release\`. Use them like the files in the plugin zip.
 
 Handy scripts in the repo:
 
 - `run-game.ps1` builds, deploys a copy to `bin\Deploy` and launches the game.
-- `update-download.ps1` rebuilds Release and refreshes the `Download` folder.
+- `update-download.ps1` rebuilds Release and refreshes the plugin zip in `Download\`.
 - `package.ps1` makes a shareable zip in `dist\`.
 
 ## Unofficial plugin and credits
