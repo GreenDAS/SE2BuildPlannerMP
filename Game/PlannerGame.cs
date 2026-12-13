@@ -35,9 +35,10 @@ using SE2Core;
 namespace SE2BuildPlannerMP.Game;
 
 /// <summary>What the player aims at, as last seen by the server tick. Immutable.</summary>
-internal sealed record AimState(bool CanQueue, bool CanUnqueue, bool AtPort, string Label)
+internal sealed record AimState(bool CanQueue, bool CanUnqueue, bool AtPort, string Label, string Why = "")
 {
-    public static readonly AimState None = new(false, false, false, "");
+    // Why: why the queue key would do nothing right now (empty when it would queue).
+    public static readonly AimState None = new(false, false, false, "", "not aiming at a block");
 }
 
 /// <summary>What a key press asks the server tick to do:
@@ -55,6 +56,8 @@ internal static class PlannerGame
     // Published for the input thread: what the player aims at, and whether a menu/terminal is open.
     public static volatile AimState Aim = AimState.None;
     public static volatile bool UiOpen;
+    /// <summary>Why the planner keys are paused ("" when active), for the log and the HUD.</summary>
+    public static volatile string PauseReason = "";
 
     // Key presses waiting for the next server tick (input thread adds, server thread takes).
     private static readonly ConcurrentQueue<RequestKind> Requests = new();
@@ -66,6 +69,10 @@ internal static class PlannerGame
     private static bool _clientHasCharacter;
     private static Vector3D _clientCharacterPos;
     private static bool _clientAtConveyorPort;
+    // The local player's identity (client). The server uses it to pick the right character even
+    // when another player stands right next to us (position alone picked the wrong one).
+    private static Keen.Game2.Simulation.GameSystems.Ownership.IdentityId? _clientIdentity;
+    private static bool _loggedIdentityMatch, _loggedIdentityFallback, _cursorIgnoredLogged, _readyAnnounced;
 
     // Server side state (server tick only).
     private static Entity? _serverCharacter;       // the server's copy of the player's character
@@ -160,8 +167,25 @@ internal static class PlannerGame
             }
         }
 
-        // 3. Is the Esc menu or the terminal open? (Their private screen fields are null when closed.)
-        bool uiOpen = false, gameMenu = false;
+        // The local player's identity, so the server tick can find exactly our character.
+        Keen.Game2.Simulation.GameSystems.Ownership.IdentityId? ident = null;
+        foreach (var sc in client.SessionComponents.Components)
+        {
+            if (sc is Keen.Game2.Client.GameSystems.PlayerControl.ClientPlayersSessionComponent players)
+            {
+                try { ident = players.LocalPlayerIdentity; }
+                catch { ident = null; }
+                break;
+            }
+        }
+
+        // 3. Should the planner keys pause? Reasons, checked in this order:
+        //    the Esc menu, the terminal (their private screen fields are null when closed), the game
+        //    window not being in front. A visible mouse cursor alone no longer pauses: it stayed
+        //    "on" after some screens closed and blocked the keys for minutes. Typing in the terminal
+        //    (rename boxes, search) is still covered because the terminal itself pauses the keys.
+        string reason = "";
+        bool gameMenu = false, terminal = false;
         if (TerminalScreenField != null || GameMenuField != null)
         {
             foreach (var sc in client.SessionComponents.Components)
@@ -169,26 +193,52 @@ internal static class PlannerGame
                 if (sc.GetType().Name != "SessionInGameUISessionComponent")
                     continue;
                 gameMenu = GameMenuField?.GetValue(sc) != null;
-                uiOpen = gameMenu || TerminalScreenField?.GetValue(sc) != null;
+                terminal = TerminalScreenField?.GetValue(sc) != null;
                 break;
             }
         }
+        bool cursor = false;
+        if (gameMenu)
+            reason = "Esc menu open";
+        else if (terminal)
+            reason = "terminal open";
         try
         {
             var window = Singleton<VRageCore>.Instance.Engine?.Single<Keen.VRage.Core.Platform.IPlatformWindows>()?.Window;
-            if (window != null && (!window.IsActive || window.ShowCursor))
-                uiOpen = true; // alt-tabbed, chat, or any screen with a free mouse cursor
+            if (window != null)
+            {
+                if (reason.Length == 0 && !window.IsActive)
+                    reason = "game window not in front";
+                cursor = window.ShowCursor;
+            }
         }
         catch { }
-        if (uiOpen != UiOpen)
-            Log.Write(uiOpen ? "Planner keys paused (menu/terminal/free cursor/unfocused)." : "Planner keys active.");
+        // Log (once per change) when the cursor shows outside the menu/terminal, to learn which
+        // screens do that. It doesn't pause the keys.
+        if (cursor && reason.Length == 0)
+        {
+            if (!_cursorIgnoredLogged)
+            {
+                _cursorIgnoredLogged = true;
+                Log.Write("Mouse cursor is showing outside the menu/terminal; planner keys stay active.");
+            }
+        }
+        else
+            _cursorIgnoredLogged = false;
+
+        bool uiOpen = reason.Length > 0;
+        if (uiOpen != UiOpen || (uiOpen && reason != PauseReason))
+            Log.Write(uiOpen ? $"Planner keys paused: {reason}." : "Planner keys active.");
+        PauseReason = reason;
         UiOpen = uiOpen;
         PlannerHud.GameMenuOpen = gameMenu;
+        PlannerHud.PauseReason = gameMenu || terminal ? "" : reason;   // the HUD is hidden/covered in those
 
         // Hand what we found to the server tick.
         lock (ClientLock)
         {
             _clientHasCharacter = character != null;
+            _clientIdentity = ident;
             if (character != null)
                 _clientCharacterPos = character.Data.GetWorldTransform().Position;
             _clientAtConveyorPort = atPort;
@@ -237,21 +287,33 @@ internal static class PlannerGame
         var character = FindServerCharacter(server, pos);
         if (character == null)
         {
-            Aim = AimState.None;
+            Aim = AimState.None with { Why = "your character wasn't found on the server" };
             while (Requests.TryDequeue(out _)) { }
             return;
+        }
+        if (!_readyAnnounced)
+        {
+            _readyAnnounced = true;
+            Planner.Notify("Build Planner ready");
+            Log.Write("Build Planner ready (character found on client and server).");
         }
 
         EnsureWorldLoaded(server);
         // What is aimed at, and is the right tool in hand?
         var target = ReadTarget(character, clientAtPort);
         bool toolOk = ToolAllowsQueue(character);
+        // Why the queue key would do nothing here (shown and logged when it's pressed anyway).
+        string why =
+            target.QueueKind == null ? (target.Label.Length == 0 ? "not aiming at a block" : $"{target.Label} is fully built")
+            : !toolOk ? "hold a welder to queue blocks"
+            : target.Missing.Count == 0 ? $"{target.Label} already holds all its components - just weld it"
+            : "";
         // CanQueue: an unfinished block that still needs items. CanUnqueue: any block (to remove
         // its type from the queue). AtPort: somewhere we can withdraw from.
         Aim = new AimState(
             target.QueueKind != null && target.Missing.Count > 0 && toolOk,
             target.QueueKind != null && toolOk,
-            target.Port != null, target.Label);
+            target.Port != null, target.Label, why);
 
         // Carry out every waiting key press.
         while (Requests.TryDequeue(out var request))
@@ -294,6 +356,50 @@ internal static class PlannerGame
     /// </summary>
     private static Entity? FindServerCharacter(Session server, Vector3D clientPos)
     {
+        // Best: the character the server says our identity controls (bottom of its control stack:
+        // the character, with a seat above it when seated). Exact even with other players nearby.
+        Keen.Game2.Simulation.GameSystems.Ownership.IdentityId? identity;
+        lock (ClientLock)
+            identity = _clientIdentity;
+        if (identity is { } id)
+        {
+            try
+            {
+                foreach (var sc in server.SessionComponents.Components)
+                {
+                    if (sc is not Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent possession)
+                        continue;
+                    foreach (var e in possession.GetStack(id))
+                    {
+                        if (e != null && e.TryGet<CharacterComponent>() != null)
+                        {
+                            if (!_loggedIdentityMatch)
+                            {
+                                _loggedIdentityMatch = true;
+                                Log.Write($"Server character matched by player identity {id}.");
+                            }
+                            _serverCharacter = e;
+                            return e;
+                        }
+                    }
+                    break;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!_loggedIdentityFallback)
+                {
+                    _loggedIdentityFallback = true;
+                    Log.Write($"Identity lookup failed ({ex.GetType().Name}: {ex.Message}); matching by position.");
+                }
+            }
+        }
+        if (!_loggedIdentityFallback)
+        {
+            _loggedIdentityFallback = true;
+            Log.Write("No character found for our identity yet; matching by position (can pick a player standing next to you).");
+        }
+
         if (_serverCharacter != null)
         {
             // Distances are compared squared (9 = 3 m, 25 = 5 m) to avoid square roots.
@@ -998,8 +1104,16 @@ internal static class PlannerGame
         UiOpen = false;
         PlannerHud.InWorld = false;
         PlannerHud.GameMenuOpen = false;
+        PlannerHud.PauseReason = "";
+        PauseReason = "";
+        _readyAnnounced = false;
+        _loggedIdentityMatch = false;
+        _loggedIdentityFallback = false;
         lock (ClientLock)
+        {
             _clientHasCharacter = false;
+            _clientIdentity = null;
+        }
         while (Requests.TryDequeue(out _)) { }
     }
 }

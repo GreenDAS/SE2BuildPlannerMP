@@ -36,6 +36,11 @@ internal static class PlannerHud
     // True while the world has ticked within the last second.
     private static bool WorldLive => Environment.TickCount64 - Interlocked.Read(ref LastWorldTick) < 1000;
 
+    /// <summary>Why the planner keys are paused ("" = active). Shown as a line so a right-click that
+    /// does nothing has a visible reason. Set from the client tick.</summary>
+    public static volatile string PauseReason = "";
+    private static string _shownPause = "";
+
     /// <summary>Toggled by the HUD key.</summary>
     public static volatile bool Hidden;
 
@@ -120,13 +125,15 @@ internal static class PlannerHud
             Planner.ExpireNotification();
             var snap = Planner.Hud;
             // Show only in a running world, with no Esc menu, not hidden by the key, and with something to show.
-            bool visible = InWorld && WorldLive && !GameMenuOpen && !Hidden && (snap.Lines.Count > 0 || snap.Notification != null);
+            string pause = PauseReason;
+            bool visible = InWorld && WorldLive && !GameMenuOpen && !Hidden && (snap.Lines.Count > 0 || snap.Notification != null || pause.Length > 0);
             if (_panel == null || _list == null || _note == null)
                 return;
             _panel.IsVisible = visible;
-            if (!visible || ReferenceEquals(snap, _shown))
+            if (!visible || (ReferenceEquals(snap, _shown) && pause == _shownPause))
                 return;
             _shown = snap;
+            _shownPause = pause;
 
             // Redraw: first line (the title) bold and a bit bigger; "ok" lines green, the rest white.
             double size = PlannerConfig.Current.HudFontSize;
@@ -144,8 +151,10 @@ internal static class PlannerHud
                         : Color.FromRgb(225, 232, 240)),
                 });
             }
-            _note.Text = snap.Notification ?? "";
-            _note.IsVisible = snap.Notification != null;
+            // The notification wins; otherwise the pause reason, if any.
+            string? note = snap.Notification ?? (pause.Length > 0 ? "Planner paused: " + pause : null);
+            _note.Text = note ?? "";
+            _note.IsVisible = note != null;
         }
         catch (Exception ex)
         {

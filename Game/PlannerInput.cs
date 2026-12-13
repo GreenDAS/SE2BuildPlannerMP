@@ -151,6 +151,16 @@ internal static class PlannerInput
                     PlannerGame.Request(RequestKind.Queue);
                     _swallowQueue = true;
                 }
+                else if (!mod)
+                {
+                    // Not queued: say why on the HUD and in the log. The game keeps its own right-click.
+                    string why = aim.Why.Length > 0 ? aim.Why : "nothing to queue there";
+                    // HUD only when a block is aimed with a welder in hand, so ordinary right-clicks
+                    // (other tools, empty space) don't flash messages. The log gets every case.
+                    if (aim.Label.Length > 0 && !why.StartsWith("hold a welder", StringComparison.Ordinal))
+                        Planner.Notify("Not queued: " + why);
+                    Log.Write($"Queue key: not queued - {why} (aim: '{aim.Label}').");
+                }
             }
             // Withdraw key at a conveyor port with something queued: produce (Shift) or withdraw.
             if (withdrawPressed && produce && aim.AtPort && Planner.Count > 0)
