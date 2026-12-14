@@ -1,4 +1,4 @@
-// The game hooks this plugin uses, grouped into features. SE2Core checks each feature's hooks
+﻿// The game hooks this plugin uses, grouped into features. SE2Core checks each feature's hooks
 // against the installed game at startup; if an update renamed something, only that feature is
 // switched off (with a line in the log) instead of crashing the game.
 using System.Reflection;
@@ -22,11 +22,16 @@ namespace SE2BuildPlannerMP.Game;
 internal static class Hooks
 {
     // Set by Declare(). Feature.Run(...) only runs code while that feature is ON.
-    public static Feature Planner = null!, Input = null!, Hud = null!;
+    public static Feature Planner = null!, Input = null!, Hud = null!, Link = null!;
 
     /// <summary>Called once by SE2Core at install time to declare the features and their hooks.</summary>
     public static void Declare()
     {
+        // Host <-> guest link (shared PeLink.cs, tag "BP"): a guest's planner runs on the host.
+        // Optional: if it's off, single player and the host's own planner still work.
+        Link = PeLink.Define("BP", "BuildPlannerMP");
+        PlannerGame.InitLink();
+
         Planner = Feature.Define("Build planner (queue + withdraw)", f =>
         {
             // After every simulation tick of every scene: where all the game-side work happens.
@@ -69,10 +74,17 @@ internal static class Hooks
             if (Sessions.Client != null && PlannerHud.InWorld)
                 PlannerHud.EnsureStarted();
         });
+        // Guest: say hello to the host until it answers (the link does its own timing).
+        // Only a guest needs the host's planner; a host or single player would just talk to itself.
+        Link.Run(() =>
+        {
+            if (PlannerGame.IsGuest)
+                PeLink.Tick();
+        });
         Planner.Run(() =>
         {
             // World closed: save and forget its queue.
-            if (Sessions.Client == null)
+            if (Sessions.Client == null && Sessions.Server == null)
                 PlannerGame.Reset();
         });
     }

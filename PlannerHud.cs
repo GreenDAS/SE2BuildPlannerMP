@@ -1,4 +1,4 @@
-// Small HUD panel (Avalonia overlay). UI thread only; reads Planner.Hud snapshots.
+﻿// Small HUD panel (Avalonia overlay). UI thread only; reads Planner.Local.Hud snapshots.
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -12,7 +12,7 @@ namespace SE2BuildPlannerMP;
 /// <summary>
 /// The on-screen panel listing the queue and the components it needs. It is a semi-transparent
 /// box added to the game window's overlay layer (above the game, ignores the mouse), and a timer
-/// refreshes it four times a second from <see cref="Planner.Hud"/>.
+/// refreshes it four times a second from <see cref="Planner.Local.Hud"/>.
 /// </summary>
 internal static class PlannerHud
 {
@@ -123,8 +123,8 @@ internal static class PlannerHud
     {
         try
         {
-            Planner.ExpireNotification();
-            var snap = Planner.Hud;
+            Planner.Local.ExpireNotification();
+            var snap = Planner.Local.Hud;
             // Show only in a running world, with no Esc menu, not hidden by the key, and with something to show.
             string pause = PauseReason;
             bool visible = InWorld && WorldLive && !GameMenuOpen && !Hidden && (snap.Lines.Count > 0 || snap.Notification != null || pause.Length > 0);

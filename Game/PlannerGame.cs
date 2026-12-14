@@ -1,4 +1,4 @@
-// Everything that reads or changes game state for the build planner.
+﻿// Everything that reads or changes game state for the build planner.
 //
 // Threads:
 //   client Scene.Tick postfix  -> finds the local character, whether it looks at a conveyor port,
@@ -12,6 +12,7 @@ using System.Runtime.CompilerServices;
 using Keen.Game2.Client.GameSystems.CameraSystems.Adapters;
 using Keen.Game2.Client.GameSystems.Interaction;
 using Keen.Game2.Simulation.GameSystems.BlockPlacement.Projections;
+using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.RuntimeSystems.Saves;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
@@ -44,10 +45,11 @@ internal sealed record AimState(bool CanQueue, bool CanUnqueue, bool AtPort, str
 }
 
 /// <summary>What a key press asks the server tick to do:
-/// Queue / Unqueue the aimed block, Withdraw (WithdrawKeep = keep the queue), Produce 1 or 10 sets.</summary>
-internal enum RequestKind { Queue, Unqueue, Withdraw, WithdrawKeep, Produce, Produce10 }
+/// Queue / Unqueue the aimed block, Withdraw (WithdrawKeep = keep the queue), Produce 1 or 10 sets.
+/// Clear / RemoveLast only travel from a guest to the host (locally the input thread does them).</summary>
+internal enum RequestKind { Queue, Unqueue, Withdraw, WithdrawKeep, Produce, Produce10, Clear, RemoveLast }
 
-internal static class PlannerGame
+internal static partial class PlannerGame
 {
     // Set by Hooks.Declare (optional/required private members).
     internal static FieldInfo? PrepaidItemsField;   // CubeBlockComponent._prepaidItems (List<ItemAmount>)
@@ -84,7 +86,23 @@ internal static class PlannerGame
     private static bool _loggedServerTick, _loggedClientTick, _loggedCharacter;   // first-time log lines
 
     /// <summary>Input thread: ask the next server tick to carry out a key press.</summary>
-    public static void Request(RequestKind kind) => Requests.Enqueue(kind);
+    public static void Request(RequestKind kind)
+    {
+        // A guest has no server here: the press goes to the host, which runs it on our character.
+        if (IsGuest)
+        {
+            // Only once the host has said it runs the plugin: a host without it would see junk.
+            if (PeLink.Host == HostState.Yes)
+                PeLink.SendToHost("req", kind.ToString());
+            else
+                Log.Write($"{kind} pressed, but the host's Build Planner hasn't answered ({PeLink.Host}); not sent.");
+            return;
+        }
+        Requests.Enqueue(kind);
+    }
+
+    /// <summary>True when we joined someone else's game: a client world but no server world here.</summary>
+    public static bool IsGuest => Sessions.Server == null && Sessions.Client != null;
 
     /// <summary>Harmony postfix on Scene.Tick, both scenes. Throttled.</summary>
     public static void OnSceneTick(Scene scene)
@@ -245,6 +263,9 @@ internal static class PlannerGame
                 _clientCharacterPos = character.Data.GetWorldTransform().Position;
             _clientAtConveyorPort = atPort;
         }
+
+        if (IsGuest)
+            GuestClientTick(atPort);
     }
 
     // ------------------------------------------------------------------ server
@@ -257,7 +278,7 @@ internal static class PlannerGame
     {
         _serverTicks++;
         // Every 3rd tick is enough to keep Aim fresh, but a waiting key press is handled at once.
-        bool hasRequest = !Requests.IsEmpty;
+        bool hasRequest = !Requests.IsEmpty || GuestsHaveRequests();
         if (!hasRequest && _serverTicks % 3 != 0)
             return;
         if (!_loggedServerTick)
@@ -265,6 +286,8 @@ internal static class PlannerGame
             _loggedServerTick = true;
             Log.Write("Server tick hook running.");
         }
+        // Load the world's queues first, so guests are served even while the host has no character.
+        EnsureWorldLoaded(server);
 
         // Copy what the client tick found.
         bool hasChar;
@@ -283,6 +306,7 @@ internal static class PlannerGame
             _serverCharacter = null;
             Aim = AimState.None;
             while (Requests.TryDequeue(out _)) { }
+            GuestsTick(server);   // guests carry on while the host respawns
             return;
         }
 
@@ -291,18 +315,32 @@ internal static class PlannerGame
         {
             Aim = AimState.None with { Why = "your character wasn't found on the server" };
             while (Requests.TryDequeue(out _)) { }
+            GuestsTick(server);
             return;
         }
         if (!_readyAnnounced)
         {
             _readyAnnounced = true;
-            Planner.Notify("Build Planner ready");
+            Planner.Local.Notify("Build Planner ready");
             Log.Write("Build Planner ready (character found on client and server).");
         }
 
-        EnsureWorldLoaded(server);
+        // The local player: aim for the input thread, then the waiting key presses.
+        Aim = ProcessPlayer(character, clientAtPort, Planner.Local, Requests, "");
+
+        // Then every guest that runs the plugin (host only; none in single player).
+        GuestsTick(server);
+    }
+
+    /// <summary>
+    /// Server thread. One player's work for this tick: read what they aim at and hold, carry out
+    /// their waiting key presses against their own queue, and refresh their carried counts.
+    /// Used for the local player and for each guest. Returns what the player aims at.
+    /// </summary>
+    private static AimState ProcessPlayer(Entity character, bool atPort, PlannerQueue queue, ConcurrentQueue<RequestKind> requests, string who)
+    {
         // What is aimed at, and is the right tool in hand?
-        var target = ReadTarget(character, clientAtPort);
+        var target = ReadTarget(character, atPort);
         bool toolOk = ToolAllowsQueue(character);
         // Why the queue key would do nothing here (shown and logged when it's pressed anyway).
         string why =
@@ -310,47 +348,63 @@ internal static class PlannerGame
             : !toolOk ? "hold a welder to queue blocks"
             : target.Missing.Count == 0 ? $"{target.Label} already holds all its components - just weld it"
             : "";
-        // CanQueue: an unfinished block that still needs items. CanUnqueue: any block (to remove
-        // its type from the queue). AtPort: somewhere we can withdraw from.
         // Only worth the extra work when the answer is "nothing missing" (Dan disputed it, 2026-12-13).
         string detail = target.Block != null && target.Missing.Count == 0 ? DescribeBlockItems(target.Block) : "";
-        Aim = new AimState(
+        // CanQueue: an unfinished block that still needs items. CanUnqueue: any block (to remove
+        // its type from the queue). AtPort: somewhere we can withdraw from.
+        var aim = new AimState(
             target.QueueKind != null && target.Missing.Count > 0 && toolOk,
             target.QueueKind != null && toolOk,
             target.Port != null, target.Label, why, detail);
 
         // Carry out every waiting key press.
-        while (Requests.TryDequeue(out var request))
+        while (requests.TryDequeue(out var request))
         {
+            if (who.Length > 0)
+                Log.Write($"{who}{request} requested (aim: '{target.Label}').");
             switch (request)
             {
                 case RequestKind.Queue:
-                    DoQueue(character, target);
+                    DoQueue(character, target, queue, who);
                     break;
                 case RequestKind.Unqueue:
                     if (target.QueueKind == null)
-                        Log.Write("Unqueue: not aiming at a block.");
+                        Log.Write($"{who}Unqueue: not aiming at a block.");
                     else
                     {
-                        string m = Planner.RemoveOne(target.BlockKey, target.BlockName);
-                        Planner.Notify(m);
-                        Log.Write($"Unqueue: {m}");
+                        string m = queue.RemoveOne(target.BlockKey, target.BlockName);
+                        queue.Notify(m);
+                        Log.Write($"{who}Unqueue: {m}");
                     }
                     break;
                 case RequestKind.Withdraw:
                 case RequestKind.WithdrawKeep:
-                    DoWithdraw(character, target, keepQueue: request == RequestKind.WithdrawKeep);
+                    DoWithdraw(character, target, keepQueue: request == RequestKind.WithdrawKeep, queue, who);
                     break;
                 case RequestKind.Produce:
                 case RequestKind.Produce10:
-                    DoProduce(target, request == RequestKind.Produce10 ? 10 : 1);
+                    DoProduce(target, request == RequestKind.Produce10 ? 10 : 1, queue, who);
+                    break;
+                // Clear and RemoveLast only come from guests (the local player's input thread
+                // changes its own queue directly).
+                case RequestKind.Clear:
+                    int had = queue.Count;
+                    queue.Clear();
+                    queue.Notify("Build planner cleared");
+                    Log.Write($"{who}Clear: {had} block(s) removed.");
+                    break;
+                case RequestKind.RemoveLast:
+                    string? removed = queue.RemoveLast();
+                    queue.Notify(removed != null ? $"Removed {removed} from the queue" : "Build planner queue is empty");
+                    Log.Write($"{who}Remove-last: {removed ?? "queue was empty"}.");
                     break;
             }
         }
 
         // Every 30 ticks (about half a second), refresh the HUD's "carried / needed" counts.
         if (_serverTicks % 30 == 0)
-            PublishCarried(character);
+            PublishCarried(character, queue);
+        return aim;
     }
 
     /// <summary>
@@ -369,24 +423,16 @@ internal static class PlannerGame
         {
             try
             {
-                foreach (var sc in server.SessionComponents.Components)
+                var e = CharacterOf(server, id);
+                if (e != null)
                 {
-                    if (sc is not Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent possession)
-                        continue;
-                    foreach (var e in possession.GetStack(id))
+                    if (!_loggedIdentityMatch)
                     {
-                        if (e != null && e.TryGet<CharacterComponent>() != null)
-                        {
-                            if (!_loggedIdentityMatch)
-                            {
-                                _loggedIdentityMatch = true;
-                                Log.Write($"Server character matched by player identity {id}.");
-                            }
-                            _serverCharacter = e;
-                            return e;
-                        }
+                        _loggedIdentityMatch = true;
+                        Log.Write($"Server character matched by player identity {id}.");
                     }
-                    break;
+                    _serverCharacter = e;
+                    return e;
                 }
             }
             catch (Exception ex)
@@ -438,6 +484,24 @@ internal static class PlannerGame
             Log.Write($"Server character matched ({Math.Sqrt(bestD):0.00} m from client).");
         }
         return best;
+    }
+
+    /// <summary>
+    /// The character a player controls, from the server's possession list (bottom of the player's
+    /// control stack: the character, with a seat above it when seated). Null if none. Server thread.
+    /// </summary>
+    private static Entity? CharacterOf(Session server, IdentityId player)
+    {
+        foreach (var sc in server.SessionComponents.Components)
+        {
+            if (sc is not Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent possession)
+                continue;
+            foreach (var e in possession.GetStack(player))
+                if (e != null && e.TryGet<CharacterComponent>() != null)
+                    return e;
+            break;
+        }
+        return null;
     }
 
     /// <summary>What the player aims at, worked out on the server.</summary>
@@ -602,16 +666,16 @@ internal static class PlannerGame
     }
 
     /// <summary>Queue key: add the aimed block and its missing items to the queue.</summary>
-    private static void DoQueue(Entity character, Target target)
+    private static void DoQueue(Entity character, Target target, PlannerQueue queue, string who)
     {
         if (target.QueueKind == null)
         {
-            Planner.Notify("Nothing to queue there");
+            queue.Notify("Nothing to queue there");
             return;
         }
         if (!ToolAllowsQueue(character))
         {
-            Planner.Notify("Hold a welder to queue blocks");
+            queue.Notify("Hold a welder to queue blocks");
             return;
         }
         // Turn game definitions into plain data for the queue, and remember each definition by id
@@ -623,14 +687,14 @@ internal static class PlannerGame
             ItemDefs[id] = def;
             needs.Add(new ItemNeed(id, Name(def), amount));
         }
-        bool added = Planner.TryAdd(new PlannerEntry(target.BlockKey, target.BlockName, needs), out string msg);
+        bool added = queue.TryAdd(new PlannerEntry(target.BlockKey, target.BlockName, needs), out string msg);
         // A full queue looked like "the planner stopped working" in a test (2026-12-13): the queue
         // carries over between sessions, so it filled up quietly. Say how to make room.
-        if (!added && Planner.Count >= PlannerConfig.Current.QueueLimit)
+        if (!added && queue.Count >= PlannerConfig.Current.QueueLimit)
             msg += $" - withdraw at a conveyor port, or press {PluginKeys.Label("clearQueue", PlannerInput.ClearDefault)} to clear it";
-        Planner.Notify(msg);
-        Log.Write($"Queue: {msg} [{string.Join(", ", needs.Select(n => $"{n.Name} x{n.Amount}"))}]");
-        PublishCarried(character);
+        queue.Notify(msg);
+        Log.Write($"{who}Queue: {msg} [{string.Join(", ", needs.Select(n => $"{n.Name} x{n.Amount}"))}]");
+        PublishCarried(character, queue);
     }
 
     /// <summary>
@@ -638,24 +702,24 @@ internal static class PlannerGame
     /// conveyors into the character's inventory, then drop the queued blocks that are now fully
     /// covered. keepQueue (Ctrl): pull a full set and leave the queue alone.
     /// </summary>
-    private static void DoWithdraw(Entity character, Target target, bool keepQueue)
+    private static void DoWithdraw(Entity character, Target target, bool keepQueue, PlannerQueue queue, string who)
     {
         if (target.Port == null)
         {
-            Planner.Notify("Not at a conveyor port");
+            queue.Notify("Not at a conveyor port");
             return;
         }
-        var needs = Planner.TotalNeeds();
+        var needs = queue.TotalNeeds();
         if (needs.Count == 0)
         {
-            Planner.Notify("Build planner queue is empty");
+            queue.Notify("Build planner queue is empty");
             return;
         }
 
         var characterInvs = All<InventoryComponent>(character);
         if (characterInvs.Count == 0)
         {
-            Planner.Notify("No character inventory found");
+            queue.Notify("No character inventory found");
             Log.Write("Withdraw: character has no InventoryComponent.");
             return;
         }
@@ -664,7 +728,7 @@ internal static class PlannerGame
         var starts = StartInventories(target.Port);
         if (starts.Count == 0)
         {
-            Planner.Notify("No conveyor network here");
+            queue.Notify("No conveyor network here");
             return;
         }
 
@@ -714,7 +778,7 @@ internal static class PlannerGame
         // Drop the queued blocks the player can now build in full.
         int removed = 0;
         if (!keepQueue)
-            removed = Planner.RemoveSatisfied(CarriedAll(characterInvs));
+            removed = queue.RemoveSatisfied(CarriedAll(characterInvs));
 
         // Message such as "Pulled 42 items, 2 block(s) done. Missing: Computer x8".
         string msg = $"Pulled {pulled} items";
@@ -724,24 +788,24 @@ internal static class PlannerGame
             msg += " - inventory full (or a source refused)";
         if (missing.Count > 0)
             msg += ". Missing: " + string.Join(", ", missing.Take(5)) + (missing.Count > 5 ? ", ..." : "");
-        Planner.Notify(msg);
-        Log.Write($"Withdraw (keep={keepQueue}): {msg}");
-        PublishCarried(character);
+        queue.Notify(msg);
+        Log.Write($"{who}Withdraw (keep={keepQueue}): {msg}");
+        PublishCarried(character, queue);
     }
 
     /// <summary>SE1's Shift+withdraw: put the queued components (times <paramref name="sets"/>) into
     /// production in assemblers on the port's grid. The planner queue is left as it is.</summary>
-    private static void DoProduce(Target target, int sets)
+    private static void DoProduce(Target target, int sets, PlannerQueue queue, string who)
     {
         if (target.Port == null)
         {
-            Planner.Notify("Not at a conveyor port");
+            queue.Notify("Not at a conveyor port");
             return;
         }
-        var needs = Planner.TotalNeeds();
+        var needs = queue.TotalNeeds();
         if (needs.Count == 0)
         {
-            Planner.Notify("Build planner queue is empty");
+            queue.Notify("Build planner queue is empty");
             return;
         }
 
@@ -759,7 +823,7 @@ internal static class PlannerGame
         });
         if (converters.Count == 0)
         {
-            Planner.Notify("No assembler on this grid");
+            queue.Notify("No assembler on this grid");
             Log.Write("Produce: no ItemConverterComponent on the port's grid.");
             return;
         }
@@ -811,8 +875,8 @@ internal static class PlannerGame
             : "Nothing could be queued for production";
         if (cannot.Count > 0)
             msg += ". No assembler here makes: " + string.Join(", ", cannot.Take(5)) + (cannot.Count > 5 ? ", ..." : "");
-        Planner.Notify(msg);
-        Log.Write($"Produce (sets={sets}, {converters.Count} producer(s)): {msg}");
+        queue.Notify(msg);
+        Log.Write($"{who}Produce (sets={sets}, {converters.Count} producer(s)): {msg}");
     }
 
     /// <summary>
@@ -981,11 +1045,11 @@ internal static class PlannerGame
     }
 
     /// <summary>Sends the character's carried counts to the HUD (skipped while the queue is empty).</summary>
-    private static void PublishCarried(Entity character)
+    private static void PublishCarried(Entity character, PlannerQueue queue)
     {
-        if (Planner.Count == 0)
+        if (queue.Count == 0)
             return;
-        Planner.SetCarried(CarriedAll(All<InventoryComponent>(character)));
+        queue.SetCarried(CarriedAll(All<InventoryComponent>(character)));
     }
 
     /// <summary>Does the block have an inventory connected to a conveyor network?</summary>
@@ -1059,15 +1123,17 @@ internal static class PlannerGame
                 {
                     Log.Write($"World id changed {_loadedWorld} -> {now}: queue now saved under the new id.");
                     _loadedWorld = now;
-                    Planner.RekeyWorld(now);
+                    Planner.Local.RekeyWorld(now);
+                    foreach (var g in Guests.Values)
+                        g.Queue.RekeyWorld(now);
                 }
             }
             return;
         }
         string key = WorldKey(server);
         _loadedWorld = key;
-        int skipped = Planner.LoadWorld(key, ResolveItem);
-        Log.Write($"Queue for world {key}: loaded {Planner.Count} entries" + (skipped > 0 ? $", skipped {skipped} whose items no longer exist (original kept as .bak)." : skipped < 0 ? " (saved file was unreadable, kept as .bak)." : "."));
+        int skipped = Planner.Local.LoadWorld(key, ResolveItem);
+        Log.Write($"Queue for world {key}: loaded {Planner.Local.Count} entries" + (skipped > 0 ? $", skipped {skipped} whose items no longer exist (original kept as .bak)." : skipped < 0 ? " (saved file was unreadable, kept as .bak)." : "."));
     }
 
     /// <summary>A stable id for the current world, used as its queue file name: the save's
@@ -1131,7 +1197,9 @@ internal static class PlannerGame
         if (_wasInWorld)
         {
             _wasInWorld = false;
-            Planner.UnloadWorld();
+            Planner.Local.UnloadWorld();
+            foreach (var g in Guests.Values)
+                g.Queue.UnloadWorld();
             _loadedWorld = null;
             ItemDefs.Clear();
             Log.Write("Left the world: queue saved and unloaded.");
@@ -1148,6 +1216,10 @@ internal static class PlannerGame
         PlannerHud.Hidden = false;   // a panel hidden with the HUD key comes back in the next world
         PauseReason = "";
         _readyAnnounced = false;
+        Guests.Clear();
+        _guestNoticeShown = false;
+        _sentPort = null;
+        Planner.Local.ClearRemote();   // guest: forget the host's copy of our queue
         _loggedIdentityMatch = false;
         _loggedIdentityFallback = false;
         lock (ClientLock)

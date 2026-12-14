@@ -1,4 +1,4 @@
-// Keys: read raw devices before the game processes input; block the game's own action for a press
+﻿// Keys: read raw devices before the game processes input; block the game's own action for a press
 // only when the planner handled it.
 using Keen.VRage.Core.Input;
 using Keen.VRage.Input;
@@ -158,18 +158,18 @@ internal static class PlannerInput
                     // HUD only when a block is aimed with a welder in hand, so ordinary right-clicks
                     // (other tools, empty space) don't flash messages. The log gets every case.
                     if (aim.Label.Length > 0 && !why.StartsWith("hold a welder", StringComparison.Ordinal))
-                        Planner.Notify("Not queued: " + why);
+                        Planner.Local.Notify("Not queued: " + why);
                     Log.Write($"Queue key: not queued - {why} (aim: '{aim.Label}')" + (aim.Detail.Length > 0 ? $" [{aim.Detail}]." : "."));
                 }
             }
             // Withdraw key at a conveyor port with something queued: produce (Shift) or withdraw.
-            if (withdrawPressed && produce && aim.AtPort && Planner.Count > 0)
+            if (withdrawPressed && produce && aim.AtPort && Planner.Local.Count > 0)
             {
                 Log.Write($"Produce pressed: {(mod ? "10 sets" : "1 set")}.");
                 PlannerGame.Request(mod ? RequestKind.Produce10 : RequestKind.Produce);
                 _swallowWithdraw = true;
             }
-            else if (withdrawPressed && aim.AtPort && Planner.Count > 0)
+            else if (withdrawPressed && aim.AtPort && Planner.Local.Count > 0)
             {
                 Log.Write($"Withdraw pressed: modifier {(mod ? "down - keep queue" : "up")}.");
                 PlannerGame.Request(mod ? RequestKind.WithdrawKeep : RequestKind.Withdraw);
@@ -178,17 +178,31 @@ internal static class PlannerInput
             // The numpad keys only change the plugin's own queue and HUD, so they run right here.
             // Each press is logged: a test on 2026-12-13 had the panel vanish after a clear and
             // these keys left no trace, so the log couldn't tell which key was pressed.
-            if (clearPressed && Planner.Count > 0)
+            // A guest's queue lives on the host, so there these two keys become requests to it.
+            if (PlannerGame.IsGuest)
             {
-                Log.Write($"Clear pressed: {Planner.Count} block(s) removed.");
-                Planner.Clear();
-                Planner.Notify("Build planner cleared");
+                if (clearPressed && Planner.Local.Count > 0)
+                {
+                    Log.Write("Clear pressed (sent to the host).");
+                    PlannerGame.Request(RequestKind.Clear);
+                }
+                if (removeLastPressed)
+                {
+                    Log.Write("Remove-last pressed (sent to the host).");
+                    PlannerGame.Request(RequestKind.RemoveLast);
+                }
             }
-            if (removeLastPressed)
+            else if (clearPressed && Planner.Local.Count > 0)
             {
-                string? removed = Planner.RemoveLast();
+                Log.Write($"Clear pressed: {Planner.Local.Count} block(s) removed.");
+                Planner.Local.Clear();
+                Planner.Local.Notify("Build planner cleared");
+            }
+            if (removeLastPressed && !PlannerGame.IsGuest)
+            {
+                string? removed = Planner.Local.RemoveLast();
                 Log.Write($"Remove-last pressed: {removed ?? "queue was empty"}.");
-                Planner.Notify(removed != null ? $"Removed {removed} from the queue" : "Build planner queue is empty");
+                Planner.Local.Notify(removed != null ? $"Removed {removed} from the queue" : "Build planner queue is empty");
             }
             if (hudPressed)
             {

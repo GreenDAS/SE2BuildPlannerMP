@@ -1,4 +1,4 @@
-// The build planner's own logic, on plain data only (no game types). Game\ feeds it.
+﻿// The build planner's own logic, on plain data only (no game types). Game\ feeds it.
 using System.Text.Json;
 
 namespace SE2BuildPlannerMP;
@@ -13,32 +13,78 @@ internal sealed record PlannerEntry(string BlockKey, string BlockName, IReadOnly
 /// <summary>What the HUD shows. Immutable; replaced as a whole.</summary>
 internal sealed record HudSnapshot(IReadOnlyList<string> Lines, string? Notification);
 
-/// <summary>
-/// The queue (thread-safe). Server-tick code adds entries and applies withdrawals; the input
-/// thread only clears it; the HUD reads <see cref="Hud"/>.
-/// </summary>
+/// <summary>The local player's queue (single player, or the host's own). A host also keeps one
+/// <see cref="PlannerQueue"/> per guest that runs the plugin (Game\PlannerGame.cs).</summary>
 internal static class Planner
 {
+    public static readonly PlannerQueue Local = new("");
+}
+
+/// <summary>
+/// One player's queue (thread-safe). Server-tick code adds entries and applies withdrawals; the input
+/// thread only clears it; the HUD reads <see cref="Hud"/>.
+/// On a guest, the queue lives on the host: <see cref="SetRemote"/> stores what the host last sent
+/// and the HUD shows that instead of the (empty) local list.
+/// </summary>
+internal sealed class PlannerQueue
+{
+    /// <summary>Added to the world's queue file name, so each guest gets their own file ("" = local).</summary>
+    private readonly string _fileSuffix;
+    public PlannerQueue(string fileSuffix) => _fileSuffix = fileSuffix;
+
+    /// <summary>Host: called with every message shown for this queue, so a guest's messages can be
+    /// sent on to that guest. Null for the local queue.</summary>
+    public Action<string>? Notified;
+
+    // Guest only: the host's queue as last received (null = not a guest).
+    private IReadOnlyList<string>? _remoteLines;
+    private int _remoteCount;
+
     // Every method takes this lock: the queue is used from the server, input and UI threads.
-    private static readonly object Lock = new();
+    private readonly object Lock = new();
     // The queued blocks, oldest first.
-    private static readonly List<PlannerEntry> Entries = new();
+    private readonly List<PlannerEntry> Entries = new();
     // How many of each needed item (by item GUID) the player carries right now, for the HUD.
-    private static Dictionary<string, int> _carried = new();
+    private Dictionary<string, int> _carried = new();
     // A short message shown under the queue ("Queued Armor Block (3/16)") and when it disappears.
-    private static string? _notification;
-    private static DateTime _notificationUntil;
+    private string? _notification;
+    private DateTime _notificationUntil;
 
     // The latest HUD content. Rebuilt under the lock, then swapped in whole, so the UI thread can
     // read it at any time without locking.
-    public static volatile HudSnapshot Hud = new(Array.Empty<string>(), null);
+    public volatile HudSnapshot Hud = new(Array.Empty<string>(), null);
 
     /// <summary>How many blocks are queued.</summary>
-    public static int Count { get { lock (Lock) return Entries.Count; } }
+    public int Count { get { lock (Lock) return _remoteLines != null ? _remoteCount : Entries.Count; } }
+
+    /// <summary>Guest: the host sent its copy of our queue (block count + HUD lines).</summary>
+    public void SetRemote(int count, IReadOnlyList<string> lines)
+    {
+        lock (Lock)
+        {
+            _remoteCount = count;
+            _remoteLines = lines;
+            RebuildHud();
+        }
+    }
+
+    /// <summary>Guest left the world: forget the host's copy.</summary>
+    public void ClearRemote()
+    {
+        lock (Lock)
+        {
+            _remoteLines = null;
+            _remoteCount = 0;
+            RebuildHud();
+        }
+    }
+
+    /// <summary>The HUD lines without the notification (what a host sends to a guest).</summary>
+    public IReadOnlyList<string> Lines => Hud.Lines;
 
     /// <summary>Adds a block to the end of the queue. Fails when the queue is full or the block
     /// needs nothing; <paramref name="message"/> says what happened either way.</summary>
-    public static bool TryAdd(PlannerEntry entry, out string message)
+    public bool TryAdd(PlannerEntry entry, out string message)
     {
         lock (Lock)
         {
@@ -62,7 +108,7 @@ internal static class Planner
 
     /// <summary>Removes the most recent entry of this block type (Ctrl + queue key); returns the
     /// message to show.</summary>
-    public static string RemoveOne(string blockKey, string blockName)
+    public string RemoveOne(string blockKey, string blockName)
     {
         lock (Lock)
         {
@@ -76,7 +122,7 @@ internal static class Planner
     }
 
     /// <summary>Removes the most recently queued block; returns its name, or null if the queue is empty.</summary>
-    public static string? RemoveLast()
+    public string? RemoveLast()
     {
         lock (Lock)
         {
@@ -90,7 +136,7 @@ internal static class Planner
     }
 
     /// <summary>Is at least one block of this type queued?</summary>
-    public static bool Contains(string blockKey)
+    public bool Contains(string blockKey)
     {
         lock (Lock)
             return Entries.Any(e => e.BlockKey == blockKey);
@@ -101,22 +147,23 @@ internal static class Planner
     // (never in the world save). Saved on every change.
 
     // Which world's queue is loaded (null = none, so nothing is saved).
-    private static string? _worldKey;
+    private string? _worldKey;
     private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
 
     private static string QueueFolder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "BuildPlannerMP", "queues");
 
     /// <summary>The queue file for a world. Characters Windows doesn't allow in file names become "_".</summary>
-    private static string FileFor(string worldKey)
+    private string FileFor(string worldKey)
     {
+        worldKey += _fileSuffix;
         var safe = new string(worldKey.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
         return Path.Combine(QueueFolder, safe + ".json");
     }
 
     /// <summary>Entering a world: replace the in-memory queue with that world's saved one. Entries
     /// whose block or items no longer resolve (<paramref name="known"/> false) are skipped.</summary>
-    public static int LoadWorld(string worldKey, Func<string, bool> known)
+    public int LoadWorld(string worldKey, Func<string, bool> known)
     {
         lock (Lock)
         {
@@ -156,7 +203,7 @@ internal static class Planner
     }
 
     /// <summary>Copies the world's queue file to .bak (best effort).</summary>
-    private static void Backup(string worldKey)
+    private void Backup(string worldKey)
     {
         try
         {
@@ -169,7 +216,7 @@ internal static class Planner
 
     /// <summary>The world's id changed (a new world got its id on first save): keep the queue and
     /// save it under the new id from now on.</summary>
-    public static void RekeyWorld(string worldKey)
+    public void RekeyWorld(string worldKey)
     {
         lock (Lock)
         {
@@ -181,7 +228,7 @@ internal static class Planner
     }
 
     /// <summary>Leaving a world: forget the in-memory queue (it is already saved).</summary>
-    public static void UnloadWorld()
+    public void UnloadWorld()
     {
         lock (Lock)
         {
@@ -194,7 +241,7 @@ internal static class Planner
 
     /// <summary>The queue changed: refresh the HUD and save the world's queue file.
     /// Caller holds the lock.</summary>
-    private static void Changed()
+    private void Changed()
     {
         RebuildHud();
         if (_worldKey == null)
@@ -215,7 +262,7 @@ internal static class Planner
     }
 
     /// <summary>Empties the queue (clear key).</summary>
-    public static void Clear()
+    public void Clear()
     {
         lock (Lock)
         {
@@ -225,7 +272,7 @@ internal static class Planner
     }
 
     /// <summary>Total of every queued entry's items, in first-seen order.</summary>
-    public static List<ItemNeed> TotalNeeds()
+    public List<ItemNeed> TotalNeeds()
     {
         lock (Lock)
             return Sum(Entries);
@@ -235,7 +282,7 @@ internal static class Planner
     /// After a withdrawal: hand the items the player now carries to the entries in queue order and
     /// drop every entry that is fully covered. Returns how many entries were removed.
     /// </summary>
-    public static int RemoveSatisfied(IReadOnlyDictionary<string, int> carried)
+    public int RemoveSatisfied(IReadOnlyDictionary<string, int> carried)
     {
         lock (Lock)
         {
@@ -263,7 +310,7 @@ internal static class Planner
     }
 
     /// <summary>Server tick publishes how many of each needed item the player carries (for the HUD).</summary>
-    public static void SetCarried(Dictionary<string, int> carried)
+    public void SetCarried(Dictionary<string, int> carried)
     {
         lock (Lock)
         {
@@ -273,7 +320,7 @@ internal static class Planner
     }
 
     /// <summary>Shows a short message on the HUD for NotificationSeconds (planner.json).</summary>
-    public static void Notify(string message)
+    public void Notify(string message)
     {
         lock (Lock)
         {
@@ -281,10 +328,13 @@ internal static class Planner
             _notificationUntil = DateTime.UtcNow.AddSeconds(PlannerConfig.Current.NotificationSeconds);
             RebuildHud();
         }
+        // Outside the lock: the host's handler queues a network message for a guest.
+        try { Notified?.Invoke(message); }
+        catch (Exception ex) { SE2Core.Log.Write($"Forwarding a message failed: {ex.Message}"); }
     }
 
     /// <summary>Called by the HUD timer so expired notifications disappear.</summary>
-    public static void ExpireNotification()
+    public void ExpireNotification()
     {
         lock (Lock)
         {
@@ -326,10 +376,12 @@ internal static class Planner
     ///        Computer  0/8
     /// Lines starting with "  ok" are drawn green by the HUD. Caller holds the lock.
     /// </summary>
-    private static void RebuildHud()
+    private void RebuildHud()
     {
         var lines = new List<string>();
-        if (Entries.Count > 0)
+        if (_remoteLines != null)
+            lines.AddRange(_remoteLines);   // guest: the host's copy of our queue
+        else if (Entries.Count > 0)
         {
             lines.Add($"BUILD PLANNER  {Entries.Count}/{PlannerConfig.Current.QueueLimit}");
             // Same block queued several times: one line with "xN".

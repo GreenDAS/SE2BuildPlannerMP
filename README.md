@@ -61,18 +61,25 @@ To rebind, create `keys.json` next to `SE2BuildPlannerMP.dll`, e.g. `{"withdraw"
 - `SpreadProduction` (true) - Send to assembler splits each component evenly across every conveyor-connected production block on the grid that can make it (all assembler types, refineries...); a block with a full queue passes its share to the others. false = fill the first one that accepts.
 - `ShowHud`, `HudRight`, `HudTop`, `HudFontSize`, `NotificationSeconds` - the panel.
 
+## Playing together
+
+- **The host** (who starts the game) and **every guest** who wants the planner must run this plugin.
+- A guest's queue is kept and worked out on the host: what a block still needs, withdrawing from conveyors and sending to assemblers all happen in the host's game, on the guest's own character. The guest's panel shows the host's copy of their queue.
+- Each player has their own queue, saved on the host per world as `<world>_p<player id>.json` next to the host's own.
+- If the host doesn't run the plugin, a guest sees "Build Planner needs the host to run it too" and the planner keys do nothing.
+- Guests talk to the host through two existing game messages (no new network messages). A short delay, under a second, is normal.
+
 ## Turn it off
 
-Start the game normally from Steam (without the `-plugins:` argument, and remove it from Launch Options if you added it). Nothing is saved into your world: the queue lives only in memory.
+Start the game normally from Steam (without the `-plugins:` argument, and remove it from Launch Options if you added it). Nothing is saved into your world: queues live in the plugin's own files (see above).
 
 ## Known limits
 
-- Prototype: single player only (works on the in-process server). Not for multiplayer servers.
-- The queue is not saved: it resets when you quit the game.
+- Prototype for the peer-hosted playtest (one host, up to 3 guests). Not tested on dedicated servers.
 - Projected blocks are queued at full cost.
-- Pulling ignores ownership/access settings on the containers (single player).
+- Pulling ignores ownership/access settings on the containers, for guests too.
 - If the aimed block has no inventory of its own (a plain conveyor block), another conveyor-connected inventory on the same grid is used as the network start; on a grid with separate conveyor networks that can be the wrong network.
-- Built against Space Engineers 2 4.1.1.90 (Steam). A game update can break it.
+- Built against the multiplayer playtest 4.2.0.1559. A game update can break it.
 
 ## Logs
 
