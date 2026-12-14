@@ -492,6 +492,32 @@ internal static partial class PlannerGame
     /// </summary>
     private static Entity? CharacterOf(Session server, IdentityId player)
     {
+        // The regular game (retail 4.1.x) has no PossessionSessionComponent: the first call fails to
+        // load the type, and from then on we skip straight to the fallback (matching by position)
+        // instead of throwing every tick.
+        if (_possessionMissing)
+            return null;
+        try
+        {
+            return CharacterOfPlaytest(server, player);
+        }
+        catch (Exception ex) when (ex is TypeLoadException or MissingMemberException)
+        {
+            _possessionMissing = true;
+            Log.Write($"This game build has no player possession list ({ex.GetType().Name}); finding your character by position instead. Guests aren't supported on this build.");
+            return null;
+        }
+    }
+
+    // True once CharacterOfPlaytest failed to load (regular game, not the playtest).
+    private static volatile bool _possessionMissing;
+
+    /// <summary>The playtest-only part of <see cref="CharacterOf"/>. Kept in its own method that is
+    /// never inlined, so a missing type fails when it is called (inside the try above), not when the
+    /// caller is compiled.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Entity? CharacterOfPlaytest(Session server, IdentityId player)
+    {
         foreach (var sc in server.SessionComponents.Components)
         {
             if (sc is not Keen.Game2.Simulation.GameSystems.Control.PossessionSessionComponent possession)
