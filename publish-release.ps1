@@ -154,7 +154,8 @@ $body = @{
     name             = "$name $tag"
     body             = "Ready to use: download **$name.zip** below, unzip it, and follow the steps in README.txt. You don't need the source code files.`n`n" +
                        "GreensUtil is NOT included: install it separately from https://github.com/GreenDAS/GreensUtil/releases/latest and load GreensUtil.dll first in ``-plugins:``.`n`n" +
-                       "Built for the SE2 multiplayer playtest. Not tested in game yet."
+                       "Built for the SE2 multiplayer playtest. Not tested in game yet.`n`n" +
+                       "Plugins should ideally not be used in Keen's playtests, because they can interfere with the data Keen collects there. Use them at your own discretion."
 } | ConvertTo-Json
 $release = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$slug/releases" -Headers $headers -Body $body -ContentType "application/json"
 Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/$slug/releases/$($release.id)/assets?name=$name.zip" `
