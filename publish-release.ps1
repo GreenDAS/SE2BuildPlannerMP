@@ -17,9 +17,6 @@
 #        0Harmony.dll           Harmony, the patching library the plugin loads; it must sit next
 #                               to the plugin DLL
 #        0Harmony-LICENSE.txt   Harmony's MIT licence, which has to travel with 0Harmony.dll
-#        GreensUtil.dll         greensutil, GreenDAS's shared helper plugin this one is built on;
-#                               it goes FIRST in -plugins: (from ..\GreensUtil\bin\Release)
-#        GreensUtil-LICENSE.txt greensutil's MIT licence
 #        (no launcher: the multiplayer copy is started from the playtest's Steam launch options)
 #        README.txt             this repo's README as plain text, so the instructions travel
 #                               with the zip (players may have nothing that shows Markdown)
@@ -88,12 +85,8 @@ Copy-Item (Join-Path $bin "0Harmony.dll") $stage
 $harmonyLicense = Join-Path $repo "tools\0Harmony-LICENSE.txt"
 if (-not (Test-Path $harmonyLicense)) { throw "tools\0Harmony-LICENSE.txt is missing; it must ship with 0Harmony.dll." }
 Copy-Item $harmonyLicense $stage
-# greensutil: every release zip carries a copy (GreenDAS, 2026-12-15). Build it first with
-# dotnet build -c Release in ..\GreensUtil.
-$greensUtil = Join-Path $repo "..\GreensUtil\bin\Release\GreensUtil.dll"
-if (-not (Test-Path $greensUtil)) { throw "GreensUtil.dll missing: build ..\GreensUtil with dotnet build -c Release first." }
-Copy-Item $greensUtil $stage
-Copy-Item (Join-Path $repo "..\GreensUtil\LICENSE") (Join-Path $stage "GreensUtil-LICENSE.txt")
+# GreensUtil.dll is NOT bundled (Dan's rule, 2026-12-17): players install greensutil separately
+# from https://github.com/GreenDAS/GreensUtil/releases/latest and load it first in -plugins:.
 $readme = ConvertTo-PlainText (Get-Content (Join-Path $repo "README.md") -Raw -Encoding UTF8)
 [IO.File]::WriteAllText((Join-Path $stage "README.txt"), $readme, (New-Object Text.UTF8Encoding $false))
 Copy-Item (Join-Path $repo "LICENSE") (Join-Path $stage "LICENSE.txt")
@@ -118,6 +111,8 @@ if ($withLauncher) {
 # 3. Never publish game files: stop if a game assembly slipped in.
 $gameFiles = Get-ChildItem $stage -File | Where-Object { $_.Name -match '^(Game2|VRage|Avalonia|SpaceEngineers)' }
 if ($gameFiles) { throw "Game files found - they must never be published: $($gameFiles.Name -join ', ')" }
+# greensutil is its own release: stop if a copy slipped in.
+if (Test-Path (Join-Path $stage "GreensUtil.dll")) { throw "GreensUtil.dll must not be in the zip: players install greensutil separately." }
 
 # 4. Zip. Entry names are plain file names: Compress-Archive in Windows PowerShell 5.1 writes
 #    backslashes, which non-Windows unzip tools treat as part of the file name.
@@ -158,8 +153,8 @@ $body = @{
     target_commitish = (git -C $repo rev-parse HEAD)
     name             = "$name $tag"
     body             = "Ready to use: download **$name.zip** below, unzip it, and follow the steps in README.txt. You don't need the source code files.`n`n" +
-                       "Needs greensutil ([GreenDAS/GreensUtil](https://github.com/GreenDAS/GreensUtil)): a copy of **GreensUtil.dll** is included in the zip. Put GreensUtil.dll **first** in the game's ``-plugins:`` launch option.`n`n" +
-                       "Built for the Space Engineers 2 multiplayer playtest. Not tested in game yet."
+                       "GreensUtil is NOT included: install it separately from https://github.com/GreenDAS/GreensUtil/releases/latest and load GreensUtil.dll first in ``-plugins:``.`n`n" +
+                       "Built for the SE2 multiplayer playtest. Not tested in game yet."
 } | ConvertTo-Json
 $release = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$slug/releases" -Headers $headers -Body $body -ContentType "application/json"
 Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/$slug/releases/$($release.id)/assets?name=$name.zip" `

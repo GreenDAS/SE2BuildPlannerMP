@@ -11,7 +11,7 @@ save you care about first.
 
 ## Download and install (no building needed)
 
-**Needs greensutil:** this plugin requires `GreensUtil.dll` ([greensutil](https://github.com/GreenDAS/GreensUtil), GreenDAS's shared helper plugin). A copy is in the zip. It must be **first** in `-plugins:`.
+**Needs greensutil:** this plugin requires `GreensUtil.dll` (greensutil, GreenDAS's shared helper plugin). GreensUtil is a **separate plugin and is not in this zip**: download it from **[GreensUtil releases](https://github.com/GreenDAS/GreensUtil/releases/latest)** and put `GreensUtil.dll` **first** in `-plugins:`, ahead of this plugin.
 
 **This build is untested in game.**
 
@@ -23,9 +23,10 @@ button if you want it (see [Build it yourself](#build-it-yourself)).
 
 1. Download **[SE2BuildPlannerMP.zip](https://github.com/GreenDAS/SE2BuildPlannerMP/releases/latest/download/SE2BuildPlannerMP.zip)**. It holds only the plugin, no source code.
    (It's also on this repo's [Releases](https://github.com/GreenDAS/SE2BuildPlannerMP/releases) page, on the right.)
-2. Unzip it anywhere. Keep `SE2BuildPlannerMP.dll`, `GreensUtil.dll` and `0Harmony.dll` together in
-   the same folder. The plugin needs Harmony next to it, and it is built on **greensutil**
-   (`GreensUtil.dll`), a small shared helper plugin used by all GreenDAS plugins.
+2. Unzip it anywhere. Keep `SE2BuildPlannerMP.dll` and `0Harmony.dll` together in the same folder.
+   The plugin needs Harmony next to it, and it is built on **greensutil** (`GreensUtil.dll`), a small
+   shared helper plugin used by all GreenDAS plugins. greensutil is not in this zip: download it
+   separately from [GreensUtil releases](https://github.com/GreenDAS/GreensUtil/releases/latest) (once, for all GreenDAS plugins).
 3. In your Steam library, right-click the Space Engineers 2 playtest, choose **Properties**, and in
    **Launch Options** add the full paths to both DLLs, **GreensUtil.dll first**:
    `-plugins:"C:\full\path\to\GreensUtil.dll;C:\full\path\to\SE2BuildPlannerMP.dll"`
@@ -97,8 +98,8 @@ Start the game normally from Steam (without the `-plugins:` argument, and remove
 ## Third-party
 
 Uses [Harmony](https://github.com/pardeike/Harmony) (`0Harmony.dll`), MIT licence - see
-`0Harmony-LICENSE.txt`. Uses greensutil (`GreensUtil.dll`, by GreenDAS), MIT licence - see
-`GreensUtil-LICENSE.txt`.
+`0Harmony-LICENSE.txt`. Needs greensutil (`GreensUtil.dll`, by GreenDAS), MIT licence, installed
+separately from its [releases](https://github.com/GreenDAS/GreensUtil/releases/latest).
 
 ## Build it yourself
 
@@ -117,7 +118,8 @@ You only need this if you want to change the code: the plugin zip above already 
 
    Give the playtest's path: without it, the build finds the regular game instead, and a DLL
    built against the regular game may not load in the playtest. The build also needs greensutil's
-   DLL: by default `..\GreensUtil\bin\Deploy\GreensUtil.dll` (build greensutil first), or pass
+   DLL: by default `..\GreensUtil\bin\Deploy\GreensUtil.dll` (build greensutil first, or take it from
+   its [releases](https://github.com/GreenDAS/GreensUtil/releases/latest)), or pass
    `-p:GreensUtilDll="C:\path\to\GreensUtil.dll"`. `SE2BuildPlannerMP.dll` and
    `0Harmony.dll` appear in `bin\Release\`. Use them like the files in the plugin zip.
 

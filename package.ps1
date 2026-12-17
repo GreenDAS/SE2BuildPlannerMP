@@ -1,5 +1,5 @@
 # Builds Release and zips a package a player can run without building anything:
-#   SE2BuildPlannerMP.dll, GreensUtil.dll (+ its LICENSE), 0Harmony.dll, launch.cmd (double-click), launch.ps1, find-game.ps1, README.md, 0Harmony-LICENSE.txt,
+#   SE2BuildPlannerMP.dll, 0Harmony.dll, launch.cmd (double-click), launch.ps1, find-game.ps1, README.md, 0Harmony-LICENSE.txt,
 #   built-for.txt (the game build it was compiled against - the launcher won't pick an older one)
 # Output: dist\SE2BuildPlannerMP_v<version>.zip
 param([string]$Version = "0.1.0")
@@ -17,12 +17,8 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item (Join-Path $repo "bin\Release\$name.dll") $stage
 Copy-Item (Join-Path $repo "bin\Release\0Harmony.dll") $stage
-# greensutil, the shared helper plugin this one is built on: every release zip carries a copy
-# (GreenDAS, 2026-12-15). Taken from greensutil's deploy folder (..\GreensUtil\deploy.cmd Release).
-$greensUtil = Join-Path $repo "..\GreensUtil\bin\Deploy\GreensUtil.dll"
-if (-not (Test-Path $greensUtil)) { throw "GreensUtil.dll missing: run ..\GreensUtil\deploy.cmd Release first." }
-Copy-Item $greensUtil $stage
-Copy-Item (Join-Path $repo "..\GreensUtil\LICENSE") (Join-Path $stage "GreensUtil-LICENSE.txt")
+# GreensUtil.dll is NOT bundled (Dan's rule, 2026-12-17): players install greensutil separately
+# from https://github.com/GreenDAS/GreensUtil/releases/latest and load it first in -plugins:.
 Copy-Item (Join-Path $repo "tools\launch.cmd") $stage
 Copy-Item (Join-Path $repo "tools\launch.ps1") $stage
 Copy-Item (Join-Path $repo "tools\find-game.ps1") $stage
