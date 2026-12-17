@@ -68,6 +68,20 @@
     <PackageReference Include="Lib.Harmony" Version="2.3.6" />
   </ItemGroup>
 
+  <!-- greensutil (GreenDAS's shared helper plugin): Player, Grid, Greens, PluginLog. Referenced at
+       build time only and never copied into this plugin's output (Private=false): players load the
+       one copy from the -plugins: line, where GreensUtil.dll comes FIRST. Release zips carry a copy
+       (package.ps1). Point GreensUtilDll elsewhere with -p:GreensUtilDll=<path>. -->
+  <PropertyGroup>
+    <GreensUtilDll Condition="'$(GreensUtilDll)' == ''">$(MSBuildThisFileDirectory)..\GreensUtil\bin\Deploy\GreensUtil.dll</GreensUtilDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GreensUtil">
+      <HintPath>$(GreensUtilDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
   <!-- Game assemblies: referenced in place, never copied (Private=false). Add more as needed;
        unused references cost nothing. -->
   <ItemGroup>

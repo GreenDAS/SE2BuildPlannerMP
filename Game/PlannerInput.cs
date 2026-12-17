@@ -1,4 +1,4 @@
-﻿// Keys: read raw devices before the game processes input; block the game's own action for a press
+// Keys: read raw devices before the game processes input; block the game's own action for a press
 // only when the planner handled it.
 using Keen.VRage.Core.Input;
 using Keen.VRage.Input;
@@ -175,34 +175,32 @@ internal static class PlannerInput
                 PlannerGame.Request(mod ? RequestKind.WithdrawKeep : RequestKind.Withdraw);
                 _swallowWithdraw = true;
             }
-            // The numpad keys only change the plugin's own queue and HUD, so they run right here.
-            // Each press is logged: a test on 2026-12-13 had the panel vanish after a clear and
-            // these keys left no trace, so the log couldn't tell which key was pressed.
-            // A guest's queue lives on the host, so there these two keys become requests to it.
-            if (PlannerGame.IsGuest)
+            else if (withdrawPressed)
             {
-                if (clearPressed && Planner.Local.Count > 0)
-                {
-                    Log.Write("Clear pressed (sent to the host).");
-                    PlannerGame.Request(RequestKind.Clear);
-                }
-                if (removeLastPressed)
-                {
-                    Log.Write("Remove-last pressed (sent to the host).");
-                    PlannerGame.Request(RequestKind.RemoveLast);
-                }
+                // Not pulled: say why in the log (every press), and on the HUD when there is a queue
+                // and a block is aimed at, so a miss at a port is visible. The game keeps its own
+                // middle-click. Added 2026-12-15 after a test where presses left no trace in the log.
+                // Small conveyor ports are thin targets: aiming at the tube just beside one misses it.
+                string why = Planner.Local.Count == 0 ? "the queue is empty"
+                    : aim.Label.Length > 0 ? "not on a conveyor port - aim at the port until its E prompt shows"
+                    : "not looking at a conveyor port or inventory block";
+                if (Planner.Local.Count > 0 && aim.Label.Length > 0)
+                    Planner.Local.Notify("Not pulled: " + why);
+                Log.Write($"Withdraw key: not pulled - {why} (aim: '{aim.Label}', game's E action: {PlannerGame.UseActionName}).");
             }
-            else if (clearPressed && Planner.Local.Count > 0)
+            // Clear and remove-last go through the same request queue as every other planner key (the
+            // client tick carries them out; guest, host and single player alike). Each press is logged:
+            // a test on 2026-12-13 had the panel vanish after a clear and these keys left no trace, so
+            // the log couldn't tell which key was pressed.
+            if (clearPressed && Planner.Local.Count > 0)
             {
-                Log.Write($"Clear pressed: {Planner.Local.Count} block(s) removed.");
-                Planner.Local.Clear();
-                Planner.Local.Notify("Build planner cleared");
+                Log.Write("Clear pressed.");
+                PlannerGame.Request(RequestKind.Clear);
             }
-            if (removeLastPressed && !PlannerGame.IsGuest)
+            if (removeLastPressed)
             {
-                string? removed = Planner.Local.RemoveLast();
-                Log.Write($"Remove-last pressed: {removed ?? "queue was empty"}.");
-                Planner.Local.Notify(removed != null ? $"Removed {removed} from the queue" : "Build planner queue is empty");
+                Log.Write("Remove-last pressed.");
+                PlannerGame.Request(RequestKind.RemoveLast);
             }
             if (hudPressed)
             {

@@ -3,16 +3,17 @@
 // switched off (with a line in the log) instead of crashing the game.
 using System.Reflection;
 using Keen.Game2.Client.GameSystems.Interaction;
-using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.VRage.DCS.Scenes;
 using Keen.VRage.Input;
+using GreensUtil;
 using SE2Core;
 
 namespace SE2BuildPlannerMP.Game;
 
 /// <summary>
 /// Features:
-///  - Planner: server/client Scene.Tick postfix - aim reading, queueing, withdrawing.
+///  - Planner: client Scene.Tick postfix - aim reading, queueing, pulling, production. Runs only on
+///             this computer (guest, host or single player alike); no host plugin is needed.
 ///  - Input:   raw key polling + a guarded InputContext.Dispatch prefix that blocks the game's
 ///             right/middle-mouse action only for a press the planner handled.
 ///  - HUD:     Avalonia overlay with the queue and notifications.
@@ -22,23 +23,19 @@ namespace SE2BuildPlannerMP.Game;
 internal static class Hooks
 {
     // Set by Declare(). Feature.Run(...) only runs code while that feature is ON.
-    public static Feature Planner = null!, Input = null!, Hud = null!, Link = null!;
+    public static Feature Planner = null!, Input = null!, Hud = null!;
 
     /// <summary>Called once by SE2Core at install time to declare the features and their hooks.</summary>
     public static void Declare()
     {
-        // Host <-> guest link (shared PeLink.cs, tag "BP"): a guest's planner runs on the host.
-        // Optional: if it's off, single player and the host's own planner still work.
-        Link = PeLink.Define("BP", "BuildPlannerMP");
-        PlannerGame.InitLink();
 
         Planner = Feature.Define("Build planner (queue + withdraw)", f =>
         {
-            // After every simulation tick of every scene: where all the game-side work happens.
+            // After every simulation tick of every scene: where all the game-side work happens
+            // (PlannerGame only uses the client scene's ticks).
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(SceneTickPostfix));
-            // Required: a block's private pool of components handed over by a welder but not yet welded in ("prepaid"),
-            // used to work out what a partly built block still needs.
-            PlannerGame.PrepaidItemsField = f.NeedField(typeof(CubeBlockComponent), "_prepaidItems");
+            // The block's prepaid parts are no longer read from the block (that field exists only on
+            // the server): WelderView reads them from the game's own welder HUD, optional, by name.
             // Optional: degrade instead of switching the feature off.
             PlannerGame.UseActionField = Bind.Field(typeof(InteractorEntityComponent), "_useAction", out var why1);
             if (PlannerGame.UseActionField == null)
@@ -61,7 +58,7 @@ internal static class Hooks
         Hud = Feature.Define("Planner HUD", f => { }, Planner);
     }
 
-    /// <summary>Engine thread, 1 Hz (called by the plugin's pump).</summary>
+    /// <summary>Engine thread, 1 Hz (called by the plugin's pump, only once greensutil is ready).</summary>
     public static void Tick()
     {
         _ = PlannerConfig.Current; // load settings once, here, before the input/UI threads read them
@@ -71,20 +68,14 @@ internal static class Hooks
         // is up can bind it to the wrong thread (black main menu).
         Hud.Run(() =>
         {
-            if (Sessions.Client != null && PlannerHud.InWorld)
+            if (Greens.Client != null && PlannerHud.InWorld)
                 PlannerHud.EnsureStarted();
         });
-        // Guest: say hello to the host until it answers (the link does its own timing).
-        // Only a guest needs the host's planner; a host or single player would just talk to itself.
-        Link.Run(() =>
-        {
-            if (PlannerGame.IsGuest)
-                PeLink.Tick();
-        });
+
         Planner.Run(() =>
         {
-            // World closed: save and forget its queue.
-            if (Sessions.Client == null && Sessions.Server == null)
+            // World closed: forget its queue (it is in memory only).
+            if (Greens.Client == null && Greens.Server == null)
                 PlannerGame.Reset();
         });
     }

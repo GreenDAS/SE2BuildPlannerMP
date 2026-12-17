@@ -21,15 +21,21 @@ namespace SE2BuildPlannerMP;
 ///   *.cs       the prototype's own logic, on plain data. No Keen.* namespaces except math.
 ///   SE2Core\   shared core, vendored from the skill (log, sessions, features, compat). Don't edit.
 ///
-/// Load: SpaceEngineers2.exe "-plugins:C:\path\to\SE2BuildPlannerMP.dll"
-/// Log:  %APPDATA%\SpaceEngineers2\BuildPlannerMP\BuildPlannerMP*.log
+/// Built on greensutil (GreensUtil.dll, GreenDAS's shared helper plugin, since 2026-12-16): the local
+/// player (greensutil Player), the port's grid (greensutil Grid), the world sessions (greensutil
+/// Greens.Client / Server) and the log (greensutil PluginLog, through SE2Core\Log.cs) come from it.
+///
+/// Load: SpaceEngineers2.exe "-plugins:C:\path\to\GreensUtil.dll;C:\path\to\SE2BuildPlannerMP.dll"
+///       (GreensUtil.dll FIRST)
+/// Log:  %APPDATA%\SpaceEngineers2\BuildPlannerMP\BuildPlannerMP.log (one file, written over each launch)
 ///
 /// How it starts up:
 ///   1. The constructor only opens the log and starts a 1-second timer (nothing else is safe yet).
 ///   2. Each timer tick runs Pump() on a thread-pool thread. Pump waits until the game engine
-///      exists, then installs the Harmony patches once (Feature.InstallAll).
-///   3. From then on, every second Pump queues one Tick onto the engine thread, which refreshes
-///      the known game sessions and lets the plugin's features do their periodic work.
+///      exists AND greensutil is ready (GreensWait: 5 tries, then "put GreensUtil.dll first" in the
+///      log and the plugin stays off), then installs the Harmony patches once (Feature.InstallAll).
+///   3. From then on, every second Pump queues one Tick onto the engine thread, which lets the
+///      plugin's features do their periodic work. greensutil keeps the world sessions current.
 /// </summary>
 public class BuildPlannerPlugin : IPlugin, IDisposable
 {
@@ -41,6 +47,8 @@ public class BuildPlannerPlugin : IPlugin, IDisposable
     private int _tickQueued;
     // Set when the game shuts the plugin down; volatile because several threads read it.
     private volatile bool _disposed;
+    // Waits for greensutil before anything else runs (only the pump thread uses it).
+    private readonly GreensWait _greens = new();
 
     public BuildPlannerPlugin(PluginHost host)
     {
@@ -59,8 +67,9 @@ public class BuildPlannerPlugin : IPlugin, IDisposable
     {
         try
         {
-            // Only the process that brings up the engine gets past this check.
-            if (!_disposed && VRageCore.HasValue)
+            // Only the process that brings up the engine gets past this check, and only once
+            // greensutil is ready (every game-side class of the plugin uses it).
+            if (!_disposed && VRageCore.HasValue && _greens.Ready())
             {
                 if (!_installed)
                 {
@@ -82,9 +91,7 @@ public class BuildPlannerPlugin : IPlugin, IDisposable
                         Interlocked.Exchange(ref _tickQueued, 0);
                         if (_disposed)
                             return;
-                        // Find the current client/server sessions (they change when a world loads or unloads).
-                        try { Sessions.Refresh(); }
-                        catch (Exception ex) { Log.Write($"Session refresh failed: {ex.Message}"); }
+                        // The world sessions are kept current by greensutil (Greens.Client / Server).
                         // The plugin's own once-a-second work (see Game\Hooks.cs).
                         global::SE2BuildPlannerMP.Game.Hooks.Tick();
                     });
@@ -96,7 +103,7 @@ public class BuildPlannerPlugin : IPlugin, IDisposable
             // Never let an exception escape a timer thread: it would take the whole game down.
             Log.Write($"Pump error: {ex.Message}");
         }
-        // Write any buffered log lines to disk.
+        // Write any buffered log lines to disk (greensutil also does this once a second).
         Log.Flush();
     }
 

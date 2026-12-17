@@ -1,4 +1,6 @@
-# Build -> copy to bin\Deploy -> launch Space Engineers 2 with the plugin.
+# Build -> copy to bin\Deploy -> launch Space Engineers 2 with greensutil + the plugin.
+# The plugin is built on greensutil (..\GreensUtil, GreenDAS's shared helper plugin). Its deployed
+# GreensUtil.dll (..\GreensUtil\bin\Deploy, made by ..\GreensUtil\deploy.cmd) goes FIRST in -plugins:.
 # The game locks the DLL it loaded, so it always runs a deploy COPY and the build output stays writable.
 #   run-game.ps1            build, deploy, launch
 #   run-game.ps1 -NoLaunch  build + deploy only (then start the game yourself, e.g. from Steam)
@@ -14,6 +16,8 @@ $deployDir = Join-Path $repo "bin\Deploy"
 $deployed = Join-Path $deployDir "$name.dll"
 
 $localProps = Join-Path $repo "Game2Dir.local.props"
+$greensUtil = [IO.Path]::GetFullPath((Join-Path $repo "..\GreensUtil\bin\Deploy\GreensUtil.dll"))
+if (-not (Test-Path $greensUtil)) { throw "greensutil isn't built: run ..\GreensUtil\deploy.cmd first ($greensUtil missing)." }
 
 function Resolve-GameDir {
     # 1. this machine's remembered path, 2. find it through Steam.
@@ -48,15 +52,16 @@ New-Item -ItemType Directory -Force $deployDir | Out-Null
 Copy-Item (Join-Path $repo "bin\Debug\*.dll") $deployDir -Force   # plugin + 0Harmony.dll
 Copy-Item (Join-Path $repo "bin\Debug\*.pdb") $deployDir -Force -ErrorAction SilentlyContinue
 Write-Host "Deployed: $deployed"
-Write-Host "Plugin log: $env:APPDATA\SpaceEngineers2\BuildPlannerMP\"
+Write-Host "Plugin log: $env:APPDATA\SpaceEngineers2\BuildPlannerMP\BuildPlannerMP.log"
 Write-Host "Game log:   $env:APPDATA\SpaceEngineers2\Temp\Logs\"
 
 if ($NoLaunch) {
-    Write-Host "Not launching. Steam Launch Options alternative:  -plugins:`"$deployed`""
+    Write-Host "Not launching. Steam Launch Options alternative:  -plugins:`"$greensUtil;$deployed`""
     exit 0
 }
 
 Write-Host "Launching: $gameExe"
 # Quote the argument: a path with spaces is otherwise split by the OS argument parser.
 # Launching the exe directly is fine: the game asks Steam to relaunch it and -plugins: survives.
-Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$deployed`""
+# greensutil FIRST: the game loads -plugins: strictly left to right.
+Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$greensUtil;$deployed`""
